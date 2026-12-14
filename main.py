@@ -1,4 +1,7 @@
 import argparse
+from collections import deque
+from datetime import datetime
+import webbrowser
 import json
 import re
 import sys
@@ -49,7 +52,7 @@ def parse_btn_message(line: str) -> tuple[int, str] | None:
 
 def open_serial_port(port: str, baudrate: int) -> serial.Serial:
     try:
-        ser = serial.Serial(port=port, baudrate=baudrate, timeout=1)
+        ser = serial.Serial(port=port, baudrate=baudrate, timeout=0.25)
         print(f"Opened serial port {port} at {baudrate} baud")
         return ser
     except serial.SerialException as exc:
@@ -92,12 +95,9 @@ def load_profiles_file(path: Path) -> dict[str, dict[str, dict[str, str]]]:
 
 
 def save_profiles_file(path: Path, profiles: dict[str, Any]) -> None:
-    try:
-        with path.open("w", encoding="utf-8") as fh:
-            json.dump(profiles, fh, indent=2)
-            fh.write("\n")
-    except OSError as exc:
-        print(f"Failed to save profiles file: {exc}", file=sys.stderr)
+    temp = path.with_suffix(".json.tmp")
+    temp.write_text(json.dumps(profiles, indent=2) + "\n", encoding="utf-8")
+    temp.replace(path)
 
 
 class AppState:
@@ -111,8 +111,6 @@ class AppState:
     def _resolve_active_profile(self) -> str:
         if self.active_profile in self.profiles:
             return self.active_profile
-        if DEFAULT_PROFILE_NAME in self.profiles:
-            return DEFAULT_PROFILE_NAME
         if self.profiles:
             return next(iter(self.profiles))
         default = default_profiles()
@@ -160,9 +158,11 @@ class AppState:
             active = next(iter(normalized))
 
         with self.lock:
-            self.profiles = normalized
+            # Keep the active profile first so older profile files stay compatible.
+            ordered = {active: normalized[active], **normalized}
+            save_profiles_file(self.profiles_path, ordered)
+            self.profiles = ordered
             self.active_profile = active
-            save_profiles_file(self.profiles_path, self.profiles)
 
         return self.get_config()
 
@@ -174,359 +174,148 @@ class AppState:
         }
 
 
-HTML_PAGE = """
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Arduino Button Profiles</title>
-    <style>
-        :root {
-            --bg: #101828;
-            --panel: #1d2939;
-            --panel-alt: #0f172a;
-            --border: #334155;
-            --text: #e2e8f0;
-            --muted: #a0aec0;
-            --accent: #60a5fa;
-            --danger: #f87171;
-            --success: #4ade80;
-        }
-        * { box-sizing: border-box; }
-        body {
-            margin: 0;
-            font-family: Arial, sans-serif;
-            background: var(--bg);
-            color: var(--text);
-        }
-        .container {
-            max-width: 980px;
-            margin: 40px auto;
-            padding: 24px;
-        }
-        .panel {
-            background: var(--panel);
-            border: 1px solid var(--border);
-            border-radius: 14px;
-            padding: 20px;
-            box-shadow: 0 8px 24px rgba(0,0,0,0.2);
-        }
-        h1 {
-            margin-top: 0;
-            font-size: 2rem;
-        }
-        .toolbar {
-            display: flex;
-            gap: 12px;
-            align-items: center;
-            flex-wrap: wrap;
-            margin-bottom: 18px;
-        }
-        select, input, button {
-            font-size: 1rem;
-            border-radius: 10px;
-            border: 1px solid var(--border);
-            padding: 10px 12px;
-        }
-        select, input {
-            background: var(--panel-alt);
-            color: var(--text);
-        }
-        button {
-            background: var(--accent);
-            color: #08111d;
-            cursor: pointer;
-            border: none;
-            font-weight: 700;
-        }
-        button.secondary {
-            background: #374151;
-            color: var(--text);
-        }
-        button.danger {
-            background: var(--danger);
-            color: white;
-        }
-        .grid {
-            display: grid;
-            grid-template-columns: repeat(5, minmax(120px, 1fr));
-            gap: 12px;
-            margin-top: 20px;
-        }
-        .button-card {
-            background: rgba(15, 23, 42, 0.85);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            padding: 12px;
-        }
-        .button-card label {
-            display: block;
-            color: var(--muted);
-            margin-bottom: 8px;
-            font-weight: 700;
-        }
-        .button-card input {
-            width: 100%;
-        }
-        @media (max-width: 760px) {
-            .grid {
-                grid-template-columns: repeat(2, minmax(120px, 1fr));
-            }
-        }
-        .status {
-            min-height: 24px;
-            margin-top: 16px;
-            color: var(--success);
-            font-weight: 700;
-        }
-        .status.error {
-            color: var(--danger);
-        }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="panel">
-            <h1>Button Mapper</h1>
-            <div class="toolbar">
-                <select id="profileSelect"></select>
-                <input id="renameProfileName" type="text" placeholder="Rename profile" />
-                <button id="renameProfileBtn" class="secondary">Rename</button>
-                <button id="saveBtn">Save profile</button>
-                <button id="newProfileBtn" class="secondary">New profile</button>
-                <button id="deleteProfileBtn" class="danger">Delete</button>
-            </div>
+class Bridge:
+    def __init__(self, state):
+        self.state = state
+        self.control = threading.Lock()
+        self.lock = threading.Lock()
+        self.thread = None
+        self.stop = threading.Event()
+        self.port = None
+        self.baud = 9600
+        self.held = {}
+        self.events = deque(maxlen=50)
+        self.sequence = 0
+        self.error = ""
 
-            <div class="toolbar">
-                <input id="newProfileName" type="text" placeholder="New profile name" />
-                <button id="createProfileBtn" class="secondary">Create</button>
-            </div>
+    def status(self):
+        with self.lock:
+            return dict(port=self.port, baud=self.baud, held=list(self.held),
+                        events=list(self.events), error=self.error)
 
-            <div id="status" class="status"></div>
+    def connect(self, port, baud):
+        with self.control:
+            if self.port:
+                raise ValueError("Disconnect the current device first.")
+            if self.thread:
+                self.thread.join()
+            ser = open_serial_port(port, baud)
+            self.stop.clear()
+            with self.lock:
+                self.port, self.baud, self.error = port, baud, ""
+            self.thread = threading.Thread(target=self.listen, args=(ser,), daemon=True)
+            self.thread.start()
 
-            <div id="buttonGrid" class="grid"></div>
-        </div>
-    </div>
+    def disconnect(self):
+        with self.control:
+            self.stop.set()
+            if self.thread:
+                self.thread.join()
 
-    <script>
-        const state = {
-            activeProfile: '',
-            profiles: {}
-        };
+    def handle(self, button, action):
+        with self.lock:
+            key = self.state.get_active_button_map().get(str(button), "").strip()
+            if action == "DOWN":
+                if button in self.held:
+                    return
+                if key and key not in self.held.values():
+                    if keyboard is None:
+                        raise ValueError("Install keyboard to enable output.")
+                    keyboard.press(key)
+                self.held[button] = key
+            else:
+                if button not in self.held:
+                    return
+                key = self.held[button]
+                if key and list(self.held.values()).count(key) == 1:
+                    keyboard.release(key)
+                del self.held[button]
+            self.sequence += 1
+            self.events.appendleft(dict(id=self.sequence, time=datetime.now().strftime("%H:%M:%S"),
+                                        button=button, action=action, key=key))
+            print(f"Button {button} {action} {key}")
 
-        const profileSelect = document.getElementById('profileSelect');
-        const renameProfileName = document.getElementById('renameProfileName');
-        const newProfileName = document.getElementById('newProfileName');
-        const statusBox = document.getElementById('status');
-        const buttonGrid = document.getElementById('buttonGrid');
-
-        function showStatus(message, isError = false) {
-            statusBox.textContent = message;
-            statusBox.classList.toggle('error', isError);
-        }
-
-        function renderProfileOptions() {
-            profileSelect.innerHTML = '';
-            const names = Object.keys(state.profiles || {});
-            names.forEach((name) => {
-                const option = document.createElement('option');
-                option.value = name;
-                option.textContent = name;
-                if (name === state.activeProfile) option.selected = true;
-                profileSelect.appendChild(option);
-            });
-
-            if (state.activeProfile && state.profiles[state.activeProfile]) {
-                renameProfileName.value = state.activeProfile;
-            }
-        }
-
-        function renderButtons() {
-            buttonGrid.innerHTML = '';
-            const buttons = state.profiles[state.activeProfile]?.buttons || {};
-            for (let i = 1; i <= 10; i++) {
-                const card = document.createElement('div');
-                card.className = 'button-card';
-                const label = document.createElement('label');
-                label.textContent = `Button ${i}`;
-                const input = document.createElement('input');
-                input.type = 'text';
-                input.value = buttons[String(i)] || '';
-                input.placeholder = 'e.g. a, space, left, ctrl+shift';
-                input.addEventListener('input', () => {
-                    if (!state.profiles[state.activeProfile]) return;
-                    state.profiles[state.activeProfile].buttons[String(i)] = input.value;
-                });
-                card.appendChild(label);
-                card.appendChild(input);
-                buttonGrid.appendChild(card);
-            }
-        }
-
-        async function refreshConfig() {
-            try {
-                const response = await fetch('/api/config');
-                if (!response.ok) throw new Error('Failed to load config');
-                const data = await response.json();
-                state.activeProfile = data.active_profile || Object.keys(data.profiles || {})[0] || '';
-                state.profiles = data.profiles || {};
-                renderProfileOptions();
-                renderButtons();
-            } catch (error) {
-                showStatus(error.message, true);
-            }
-        }
-
-        async function saveConfig() {
-            if (!state.activeProfile) {
-                showStatus('Select or create a profile first.', true);
-                return;
-            }
-
-            try {
-                const response = await fetch('/api/config', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        active_profile: state.activeProfile,
-                        profiles: state.profiles
-                    })
-                });
-
-                const data = await response.json();
-                if (!response.ok) {
-                    throw new Error(data.error || 'Save failed');
-                }
-                state.profiles = data.profiles || state.profiles;
-                state.activeProfile = data.active_profile || state.activeProfile;
-                renderProfileOptions();
-                renderButtons();
-                showStatus('Profile saved.');
-            } catch (error) {
-                showStatus(error.message, true);
-            }
-        }
-
-        function createProfile() {
-            const name = newProfileName.value.trim();
-            if (!name) {
-                showStatus('Enter a profile name.', true);
-                return;
-            }
-            if (state.profiles[name]) {
-                showStatus('That profile already exists.', true);
-                return;
-            }
-
-            const blankButtons = {};
-            for (let i = 1; i <= 10; i++) blankButtons[String(i)] = '';
-            state.profiles[name] = { buttons: blankButtons };
-            state.activeProfile = name;
-            newProfileName.value = '';
-            renderProfileOptions();
-            renderButtons();
-            saveConfig();
-        }
-
-        function deleteActiveProfile() {
-            if (!state.activeProfile) return;
-            const names = Object.keys(state.profiles);
-            if (names.length <= 1) {
-                showStatus('Keep at least one profile.', true);
-                return;
-            }
-            delete state.profiles[state.activeProfile];
-            state.activeProfile = Object.keys(state.profiles)[0];
-            saveConfig();
-        }
-
-        function renameActiveProfile() {
-            const newName = renameProfileName.value.trim();
-            if (!state.activeProfile) {
-                showStatus('Select a profile first.', true);
-                return;
-            }
-            if (!newName) {
-                showStatus('Enter a new profile name.', true);
-                return;
-            }
-            if (state.profiles[newName] && newName !== state.activeProfile) {
-                showStatus('That profile name already exists.', true);
-                return;
-            }
-
-            const profileData = state.profiles[state.activeProfile];
-            delete state.profiles[state.activeProfile];
-            state.profiles[newName] = profileData;
-            state.activeProfile = newName;
-            renderProfileOptions();
-            renderButtons();
-            saveConfig();
-        }
-
-        profileSelect.addEventListener('change', (event) => {
-            state.activeProfile = event.target.value;
-            renderButtons();
-        });
-
-        document.getElementById('saveBtn').addEventListener('click', saveConfig);
-        document.getElementById('newProfileBtn').addEventListener('click', () => {
-            const name = `Profile ${Object.keys(state.profiles).length + 1}`;
-            if (state.profiles[name]) {
-                showStatus('Profile name already exists.', true);
-                return;
-            }
-            const blankButtons = {};
-            for (let i = 1; i <= 10; i++) blankButtons[String(i)] = '';
-            state.profiles[name] = { buttons: blankButtons };
-            state.activeProfile = name;
-            renderProfileOptions();
-            renderButtons();
-            saveConfig();
-        });
-        document.getElementById('createProfileBtn').addEventListener('click', createProfile);
-        document.getElementById('renameProfileBtn').addEventListener('click', renameActiveProfile);
-        document.getElementById('deleteProfileBtn').addEventListener('click', deleteActiveProfile);
-
-        refreshConfig();
-    </script>
-</body>
-</html>
-"""
+    def listen(self, ser):
+        try:
+            with ser:
+                while not self.stop.is_set():
+                    raw = ser.readline(128)
+                    event = parse_btn_message(raw.decode(errors="replace"))
+                    if event:
+                        try:
+                            self.handle(*event)
+                        except Exception as exc:
+                            with self.lock:
+                                self.error = f"Button {event[0]}: {exc}"
+        except Exception as exc:
+            with self.lock:
+                self.error = str(exc)
+        finally:
+            with self.lock:
+                for key in set(self.held.values()) - {""}:
+                    try:
+                        keyboard.release(key)
+                    except Exception as exc:
+                        self.error = str(exc)
+                self.held.clear()
+                self.port = None
 
 
 class ButtonRequestHandler(BaseHTTPRequestHandler):
     state: AppState
+    bridge: Bridge
 
-    def do_GET(self) -> None:
-        if self.path == "/":
+    def do_GET(self):
+        assets = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
+                  "/app.js": ("app.js", "text/javascript"), "/board.svg": ("board.svg", "image/svg+xml")}
+        if self.path in assets:
+            name, mime = assets[self.path]
+            data = (Path(__file__).parent / "web" / name).read_bytes()
             self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
-            self.wfile.write(HTML_PAGE.encode("utf-8"))
-            return
-
-        if self.path == "/api/config":
+            self.wfile.write(data)
+        elif self.path == "/api/config":
             self.send_json(self.state.get_config())
+        elif self.path == "/api/status":
+            self.send_json(self.bridge.status())
+        elif self.path == "/api/ports":
+            self.send_json({"ports": list_serial_ports()})
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        origin = self.headers.get("Origin")
+        if (self.headers.get_content_type() != "application/json" or
+                origin and origin != "http://" + self.headers.get("Host", "")):
+            self.send_error(403)
             return
-
-        self.send_error(404, "Not found")
-
-    def do_POST(self) -> None:
-        if self.path != "/api/config":
-            self.send_error(404, "Not found")
-            return
-
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(length)
-            payload = json.loads(raw.decode("utf-8")) if raw else {}
+            if not 0 < length <= 1048576:
+                raise ValueError("Invalid request size")
+            payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
                 raise ValueError("JSON body must be an object")
-            config = self.state.apply_config(payload)
-            self.send_json(config)
-        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            if self.path == "/api/config":
+                self.send_json(self.state.apply_config(payload))
+                return
+            if self.path == "/api/connect":
+                port = payload.get("port")
+                baud = int(payload.get("baud", 0))
+                if port not in list_serial_ports() or not 0 < baud <= 4000000:
+                    raise ValueError("Select an available port and valid baud rate.")
+                self.bridge.connect(port, baud)
+            elif self.path == "/api/disconnect":
+                self.bridge.disconnect()
+            else:
+                self.send_error(404)
+                return
+            self.send_json(self.bridge.status())
+        except (ValueError, TypeError, OSError) as exc:
             self.send_json({"error": str(exc)}, status=400)
 
     def send_json(self, payload: dict[str, Any], status: int = 200) -> None:
@@ -541,86 +330,37 @@ class ButtonRequestHandler(BaseHTTPRequestHandler):
         return
 
 
-def serial_listener(ser: serial.Serial, state: AppState) -> None:
-    active_keys: set[int] = set()
-
-    while True:
-        raw = ser.readline()
-        if not raw or all(b == 0 for b in raw):
-            continue
-
-        try:
-            line = raw.decode("utf-8", errors="replace").strip()
-        except Exception as exc:
-            print(f"Failed to decode serial data: {exc}", file=sys.stderr)
-            continue
-
-        if not line:
-            continue
-
-        parsed = parse_btn_message(line)
-        if parsed is None:
-            continue
-
-        button, action = parsed
-        key_map = state.get_active_button_map()
-        key = key_map.get(str(button), "").strip()
-
-        if not key:
-            print(f"No key configured for button {button}")
-            continue
-
-        if keyboard is None:
-            print(
-                "Keyboard support is not installed. "
-                "Run: python -m pip install keyboard",
-                file=sys.stderr,
-            )
-            continue
-
-        try:
-            if action == "DOWN":
-                if button in active_keys:
-                    continue
-                keyboard.press(key)
-                active_keys.add(button)
-                print(f"Held key: {key}")
-            elif action == "UP":
-                if button not in active_keys:
-                    continue
-                keyboard.release(key)
-                active_keys.remove(button)
-                print(f"Released key: {key}")
-        except Exception as exc:
-            print(f"Failed to handle key {key}: {exc}", file=sys.stderr)
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Arduino button reader with a local web panel.")
     parser.add_argument("--port", "-p", help="Serial port name (COMx or /dev/ttyXXX)")
-    parser.add_argument("--baud", "-b", type=int, default=115200, help="Baud rate (default: 115200)")
+    parser.add_argument("--baud", "-b", type=int, default=9600, help="Baud rate (default: 9600)")
     parser.add_argument("--host", default="127.0.0.1", help="Web host for the local UI (default: 127.0.0.1)")
     parser.add_argument("--web-port", type=int, default=8000, help="Local web UI port (default: 8000)")
     parser.add_argument("--list", action="store_true", help="List available serial ports and exit")
+    parser.add_argument("--open", action="store_true", help="Open the dashboard in your browser")
     return parser
 
 
-def run(port: str, baudrate: int, host: str, web_port: int) -> None:
+def run(port: str | None, baudrate: int, host: str, web_port: int, launch=False) -> None:
     state = AppState(PROFILE_FILE)
-    print(f"Loaded profiles from {PROFILE_FILE}")
-
-    server = ThreadingHTTPServer((host, web_port), ButtonRequestHandler)
-    server.RequestHandlerClass.state = state
-    print(f"Web UI is running at http://{host}:{web_port}")
-
-    with open_serial_port(port, baudrate) as ser:
-        thread = threading.Thread(target=serial_listener, args=(ser, state), daemon=True)
-        thread.start()
-        print("Waiting for Arduino button events... (press Ctrl+C to stop)")
+    bridge = Bridge(state)
+    bridge.baud = baudrate
+    ButtonRequestHandler.state = state
+    ButtonRequestHandler.bridge = bridge
+    with ThreadingHTTPServer((host, web_port), ButtonRequestHandler) as server:
+        url = f"http://{host}:{server.server_port}"
+        print(f"Web UI is running at {url}")
         try:
+            if port:
+                try:
+                    bridge.connect(port, baudrate)
+                except (OSError, ValueError) as exc:
+                    bridge.error = str(exc)
+            if launch:
+                webbrowser.open(url)
             server.serve_forever()
         finally:
-            server.server_close()
+            bridge.disconnect()
 
 
 def main() -> int:
@@ -637,13 +377,8 @@ def main() -> int:
             print(f"  {port}")
         return 0
 
-    if not args.port:
-        print("Error: --port is required unless --list is used.", file=sys.stderr)
-        parser.print_help()
-        return 1
-
     try:
-        run(args.port, args.baud, args.host, args.web_port)
+        run(args.port, args.baud, args.host, args.web_port, args.open)
     except KeyboardInterrupt:
         print("\nStopped by user.")
         return 0
@@ -654,3 +389,6 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KeyBridge · Arduino button mapper</title>
+<link rel="icon" href="data:,">
+<script>
+  // Resolve the theme before the first paint, even if storage is blocked.
+  let preference;
+  try { preference = localStorage.getItem('keybridge.theme'); } catch {}
+  document.documentElement.dataset.theme = preference ||
+    (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+</script>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header><div class="wrap row">
+<div class="brand"><svg viewBox="0 0 40 40"><rect width="40" height="40" rx="11" fill="#315be8"/><path d="M10 11v18m18-18-9 9 9 9M10 20h9" fill="none" stroke="white" stroke-width="3"/><g fill="white"><circle cx="10" cy="11" r="3"/><circle cx="10" cy="29" r="3"/><circle cx="28" cy="11" r="3"/><circle cx="28" cy="29" r="3"/></g></svg>KeyBridge</div>
+<div class="row utilities">
+<button class="plain" id="guide" data-icon="help" aria-label="Quick guide" title="Quick guide"><span>Quick guide</span></button>
+<button id="theme" type="button" aria-label="Dark mode" aria-pressed="false"></button>
+</div>
+</div></header>
+<main class="wrap">
+<section class="hero">
+<div class="row"><h1>Serial connection</h1><span id="badge">Disconnected</span></div>
+<div class="controls">
+<label>Serial port<span class="row"><select id="port"><option value="">Select port</option></select><button title="Refresh ports" aria-label="Refresh ports" id="refresh" data-icon="refresh"></button></span></label>
+<label>Baud rate<select id="baud"><option>9600</option><option>19200</option><option>38400</option><option>57600</option><option>115200</option><option>230400</option></select></label>
+<button id="connect" data-icon="plug"><span>Connect</span></button>
+</div>
+</section>
+<div id="error" role="alert" hidden></div>
+<section class="panel">
+<div class="row toolbar">
+<h2 data-icon="keys">Button mapping</h2>
+<div class="row tools">
+<select aria-label="Profile" id="profile"></select>
+<button id="manage" aria-label="Manage profiles" title="Manage profiles" data-icon="more"></button>
+<button class="primary" id="save" data-icon="save">Save profile</button>
+</div></div>
+<div id="grid"></div>
+<div class="row hint"><span data-icon="info">Select a button to assign a key or shortcut.</span><span id="count"></span></div>
+</section>
+<section class="panel log">
+<div class="row toolbar"><h2 data-icon="pulse">Live activity</h2><button class="plain" id="clear" data-icon="trash">Clear</button></div>
+<div id="events"></div>
+</section>
+</main>
+<dialog id="modal">
+<form id="editor">
+<div class="row toolbar"><h2 id="title"></h2><button type="button" class="plain" id="close" aria-label="Close" data-icon="close"></button></div>
+<div id="content"></div>
+<p id="warning" role="alert"></p>
+<div id="actions" class="row"></div>
+</form>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

@@ -1,49 +1,37 @@
-# Arduino Serial Button Reader
+# KeyBridge
 
-Simple Python app to read Arduino button events over serial. It expects Arduino messages like:
+Map ten Arduino buttons to keyboard keys or shortcuts from a local dashboard. Python handles the serial connection and sends keys to the focused desktop application.
 
-- `BTN:1:DOWN`
-- `BTN:2:UP`
-- `BTN:4:DOWN`
+## Start
 
-## Setup
+On this Windows PC, double-click **Start KeyBridge.cmd**. Keep the terminal open while you use the bridge. Press Ctrl+C in the terminal to stop it.
 
-1. Install the dependency:
+For a fresh installation use Python 3.11 or newer and run these commands from the project folder.
 
-```bash
-pip install -r requirements.txt
+```sh
+python -m pip install -r requirements.txt
+python main.py --open
 ```
 
-2. Run the app with your serial port:
+Open [the dashboard](http://127.0.0.1:8000) to edit profiles even without a device. Keep the server on localhost. Anyone with access to it can change keyboard mappings.
 
-```bash
-python main.py --port COM3 --baud 115200
-```
+## Connect
 
-3. To list available ports:
+1. Set the Arduino sketch to `Serial.begin(9600);`. Close Arduino Serial Monitor so the port is available.
+2. Select your COM port and click **Connect**. Use the refresh button if you plugged in the board after opening the page.
+3. Choose a profile. Use **…** to create, rename or delete profiles.
+4. Click a button to type a key name such as `space` or record a shortcut such as `ctrl+shift+a`. Click **Apply**, then **Save profile** to save all edits and activate the selected profile. The active profile is stored first in `profiles.json`.
+5. Check **Live activity**. Unassigned buttons appear here without sending keys. Closing the browser leaves the bridge running. Use **Disconnect** to stop keyboard output.
 
-```bash
+Send newline-terminated messages for buttons 1 through 10. For example, send `Serial.println("BTN:1:DOWN");` on press and `Serial.println("BTN:1:UP");` on release. Repeated DOWN messages are ignored until release. Other serial text is ignored.
+
+## Command line
+
+```sh
 python main.py --list
+python main.py --port COM3 --baud 9600 --open
+python main.py --web-port 8080
+python -m unittest
 ```
 
-## Keyboard mapping
-
-Configure which key each button sends by editing `main.py` near the top:
-
-```python
-BUTTON_KEY_MAP = {
-    1: "a",
-    2: "b",
-    3: "c",
-    4: "d",
-}
-```
-
-- `DOWN` events trigger the key press
-- `UP` events are ignored for keyboard output
-
-## Behavior
-
-- Parses only `BTN:<1-4>:DOWN` or `BTN:<1-4>:UP`
-- Prints button events to the console
-- Ignores any other serial text
+The port is optional. The default baud rate is 9600. The tests simulate serial input and keyboard output.
