@@ -52,16 +52,25 @@ function row(parent,text,tag='span'){
   parent.append(el);
   return el;
 }
+const knobs=['Left','Middle','Right'];
+function controlName(i){
+  if(i<=10) return 'Button '+i;
+  if(i<=13) return knobs[i-11]+' press';
+  return knobs[Math.floor((i-14)/2)]+(i%2?' CCW':' CW');
+}
 function render(){
   $('profile').replaceChildren(...Object.keys(config.profiles).map(n=>new Option(n,n)));
   $('profile').value=config.active_profile;
   $('grid').replaceChildren();
+  $('knobs').replaceChildren();
   let count=0;
-  for(let i=1;i<=10;i++){
-    const tile=row($('grid'),'','button');
+  function addTile(parent,i,label){
+    const tile=row(parent,'','button');
+    tile.dataset.id=i;
+    tile.setAttribute('aria-label',controlName(i));
     tile.className='tile';
     tile.id='tile'+i;
-    row(tile,'Button '+i);
+    row(tile,label);
     const value=buttons()[i]?.trim();
     const key=row(tile,value||'','kbd');
     if(value){
@@ -73,7 +82,15 @@ function render(){
     }
     tile.onclick=()=>assign(i);
   }
-  $('count').textContent=count+' / 10 mapped';
+  for(let i=1;i<=10;i++) addTile($('grid'),i,controlName(i));
+  knobs.forEach((name,index)=>{
+    const group=row($('knobs'),'','div');
+    row(group,name+' encoder','h3');
+    addTile(group,11+index,'Press');
+    addTile(group,14+2*index,'↻ Clockwise');
+    addTile(group,15+2*index,'↺ Counterclockwise');
+  });
+  $('count').textContent=count+' / 19 mapped';
   $('save').lastChild.textContent=dirty()?'Save profile *':'Save profile';
 }
 function dirty(){return config && JSON.stringify(config)!==saved}
@@ -109,7 +126,7 @@ function modal(title,html,submit,fn){
 }
 $('close').onclick=()=>$('modal').close();
 function assign(i){
-  modal('Button '+i,'<label>Key or shortcut<input id="binding" maxlength="60" placeholder="e.g. space or ctrl+shift+a"></label><button type="button" id="record">Record shortcut</button>','Apply',()=>{
+  modal(controlName(i),'<label>Key or shortcut<input id="binding" maxlength="60" placeholder="e.g. space or ctrl+shift+a"></label><button type="button" id="record">Record shortcut</button>','Apply',()=>{
     buttons()[i]=$('binding').value.trim().toLowerCase();
     render();
   });
@@ -163,7 +180,7 @@ $('manage').onclick=()=>{
     render();
   });
 };
-$('guide').onclick=()=>modal('Quick guide','<ol><li>Set your Arduino to <code>Serial.begin(9600)</code>. Close any serial monitor using the same port.</li><li>Select the port and connect. Match the baud rate to your sketch.</li><li>Choose a profile. Click a button to type a key or record a shortcut. Use the three dots to manage profiles.</li><li>Save to apply all changes and activate the selected profile.</li><li>Send <code>BTN:1:DOWN</code> and <code>BTN:1:UP</code> on separate lines. Keys go to the focused app. Disconnect to stop output.</li></ol>');
+$('guide').onclick=()=>modal('Quick guide','<ol><li>Set your Arduino to <code>Serial.begin(9600)</code>. Close any serial monitor using the same port.</li><li>Select the port and connect. Match the baud rate to your sketch.</li><li>Choose a profile. Select a control to type a key or record a shortcut. Use the three dots to manage profiles.</li><li>Save to apply all changes and activate the selected profile.</li><li>Send <code>BTN:1:DOWN</code> and <code>BTN:1:UP</code> on separate lines. IDs 1–13 use DOWN and UP. Each encoder step sends one TAP, e.g. <code>BTN:14:TAP</code>. Keys go to the focused app. Disconnect to stop output.</li></ol>');
 async function refresh(){
   try{
     const {ports}=await api('ports');
@@ -188,18 +205,25 @@ function statusView(data){
   }
   $('error').hidden=!data.error;
   $('error').textContent=data.error;
-  document.querySelectorAll('.tile').forEach((el,i)=>el.classList.toggle('on',data.held.includes(i+1)));
+  document.querySelectorAll('.tile').forEach(el=>el.classList.toggle('on',data.held.includes(+el.dataset.id)));
   const latest=data.events[0]?.id||0;
   if(lastEvent===latest) return;
+  for(const event of data.events){
+    if(event.id<=lastEvent || lastEvent<0) break;
+    if(event.action==='TAP'){
+      const tile=$('tile'+event.button);
+      if(tile) tile.animate([{borderColor:'#51edba',boxShadow:'0 0 0 2px #51edba'},{}],350);
+    }
+  }
   lastEvent=latest;
   $('events').replaceChildren();
   for(const event of data.events){
     if(event.id<=cleared) break;
     const line=row($('events'),'','div');
     line.className='event';
-    for(const text of [event.time,'Button '+event.button,event.action,event.key||'Unassigned']) row(line,text);
+    for(const text of [event.time,controlName(event.button),event.action,event.key||'Unassigned']) row(line,text);
   }
-  if(!$('events').children.length) row($('events'),connected?'Waiting for button presses…':'Connect a device to see button events here.','p');
+  if(!$('events').children.length) row($('events'),connected?'Waiting for input…':'Connect a device to see button events here.','p');
 }
 $('clear').onclick=()=>{cleared=Math.max(0,lastEvent);lastEvent=-1;poll()};
 let busy=false;
