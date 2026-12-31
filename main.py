@@ -181,7 +181,8 @@ class Bridge:
     def __init__(self, state):
         self.state = state
         self.control = threading.Lock()
-        self.lock = threading.Lock()
+        self.lock = threading.Condition()
+        self.revision = 0
         self.thread = None
         self.stop = threading.Event()
         self.port = None
@@ -191,9 +192,16 @@ class Bridge:
         self.sequence = 0
         self.error = ""
 
-    def status(self):
+    def _changed(self):
+        # Called while holding the condition. Never write to a browser under this lock.
+        self.revision += 1
+        self.lock.notify_all()
+
+    def status(self, after=None, timeout=10):
         with self.lock:
-            return dict(port=self.port, baud=self.baud, held=list(self.held),
+            if after is not None and not self.lock.wait_for(lambda: self.revision != after, timeout):
+                return None
+            return dict(revision=self.revision, port=self.port, baud=self.baud, held=list(self.held),
                         events=list(self.events), error=self.error)
 
     def connect(self, port, baud):
@@ -206,6 +214,7 @@ class Bridge:
             self.stop.clear()
             with self.lock:
                 self.port, self.baud, self.error = port, baud, ""
+                self._changed()
             self.thread = threading.Thread(target=self.listen, args=(ser,), daemon=True)
             self.thread.start()
 
@@ -242,6 +251,7 @@ class Bridge:
             self.sequence += 1
             self.events.appendleft(dict(id=self.sequence, time=datetime.now().strftime("%H:%M:%S"),
                                         button=button, action=action, key=key))
+            self._changed()
             print(f"Button {button} {action} {key}")
 
     def listen(self, ser):
@@ -256,6 +266,7 @@ class Bridge:
                         except Exception as exc:
                             with self.lock:
                                 self.error = f"Button {event[0]}: {exc}"
+                                self._changed()
         except Exception as exc:
             with self.lock:
                 self.error = str(exc)
@@ -268,6 +279,24 @@ class Bridge:
                         self.error = str(exc)
                 self.held.clear()
                 self.port = None
+                self._changed()
+
+
+ROOT = Path(__file__).resolve().parent
+ASSETS = {
+    "/": ("web/index.html", "text/html"),
+    "/style.css": ("web/style.css", "text/css"),
+    "/board.svg": ("web/board.svg", "image/svg+xml"),
+    **{f"/{name}.js": (f"web/{name}.js", "text/javascript")
+       for name in ("app", "faceplate", "finish", "vendor/three")},
+    "/vendor/three-LICENSE.txt": ("web/vendor/three-LICENSE.txt", "text/plain"),
+    **{f"/parts/{part}.glb": (f"3dMFD/Case - {name}.glb", "model/gltf-binary")
+       for part, name in {
+           "face": "Face Plate", "tray": "Bottom Tray", "cover": "Back Cover",
+           "interface": "Button Interface Layer", "switch": "Led casing",
+           "encoder": "Ô²½Ç17",
+       }.items()},
+}
 
 
 class ButtonRequestHandler(BaseHTTPRequestHandler):
@@ -275,13 +304,15 @@ class ButtonRequestHandler(BaseHTTPRequestHandler):
     bridge: Bridge
 
     def do_GET(self):
-        assets = {"/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
-                  "/app.js": ("app.js", "text/javascript"), "/board.svg": ("board.svg", "image/svg+xml")}
-        if self.path in assets:
-            name, mime = assets[self.path]
-            data = (Path(__file__).parent / "web" / name).read_bytes()
+        if self.path in ASSETS:
+            name, mime = ASSETS[self.path]
+            try:
+                data = (ROOT / name).read_bytes()
+            except FileNotFoundError:
+                self.send_error(404)
+                return
             self.send_response(200)
-            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Cache-Control", "no-store")
@@ -291,10 +322,30 @@ class ButtonRequestHandler(BaseHTTPRequestHandler):
             self.send_json(self.state.get_config())
         elif self.path == "/api/status":
             self.send_json(self.bridge.status())
+        elif self.path == "/api/live":
+            self.stream_status()
         elif self.path == "/api/ports":
             self.send_json({"ports": list_serial_ports()})
         else:
             self.send_error(404)
+
+    def stream_status(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        revision = None
+        try:
+            while True:
+                status = self.bridge.status(after=revision)
+                if status is None:
+                    self.wfile.write(b": keepalive\n\n")
+                else:
+                    revision = status["revision"]
+                    self.wfile.write(b"data: " + json.dumps(status).encode() + b"\n\n")
+                self.wfile.flush()
+        except (ConnectionError, TimeoutError):
+            pass  # The tab was closed or reloaded.
 
     def do_POST(self):
         origin = self.headers.get("Origin")

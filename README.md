@@ -10,18 +10,28 @@ For a fresh installation use Python 3.11 or newer and run these commands from th
 
 ```sh
 python -m pip install -r requirements.txt
-python main.py --open
+python main.py --web-port 8080 --open
 ```
 
-Open [the dashboard](http://127.0.0.1:8000) to edit profiles even without a device. Keep the server on localhost. Anyone with access to it can change keyboard mappings.
+Open [the dashboard](http://127.0.0.1:8080) to edit profiles even without a device. Keep the server on localhost. Anyone with access to it can change keyboard mappings.
 
 ## Connect
 
 1. Set the Arduino sketch to `Serial.begin(9600);`. Close Arduino Serial Monitor so the port is available.
-2. Select your COM port and click **Connect**. Use the refresh button if you plugged in the board after opening the page.
+2. Open **Connect**, select your COM port and click **Connect**. Use the refresh button if you plugged in the board after opening the page.
 3. Choose a profile. Use **…** to create, rename or delete profiles.
-4. Select a control to type a key name such as `space` or record a shortcut such as `ctrl+shift+a`. Click **Apply**, then **Save profile** to save all edits and activate the selected profile. The active profile is stored first in `profiles.json`.
-5. Check **Live activity**. Unassigned buttons appear here without sending keys. Closing the browser leaves the bridge running. Use **Disconnect** to stop keyboard output.
+4. Select a control to type a key name such as `space` or record a shortcut such as `ctrl+shift+a`. Click **Apply**, then **Save Changes** to save all edits and activate the selected profile. The active profile is stored first in `profiles.json`.
+5. Check **Activity**. Unassigned buttons appear here without sending keys. Closing the browser leaves the bridge running. Use **Disconnect** to stop keyboard output.
+
+## Interactive faceplate
+
+**Map** zooms into the selected control and blurs the surrounding faceplate. Select a knob to assign its press, right (clockwise) or left (counterclockwise) turn. Use the previous and next arrows to navigate. **Apply** stages a change and returns to the front. **Save Changes** writes the profile and makes it active. Escape closes the editor.
+
+**Test** shows local button presses and turns in Activity. Select an encoder to reveal the turn controls. On-screen tests never send system keystrokes. A connected device still sends keystrokes in both modes. The bridge streams Arduino events to the browser. Physical presses brighten the matching indicator. Turning an encoder moves its pointer.
+
+Keep the six original Onshape files in `3dMFD` beside `web`. The app serves them locally and uses the bundled Three.js r180 renderer (see `web/vendor/three-LICENSE.txt`). A canvas front view is used if WebGL or the geometry is unavailable. The diagram respects reduced motion. The startup animation waits for the model, initial render and bridge status. When a device is already connected the indicators show live input only.
+
+The Windows launcher uses port 8080 to avoid a conflict on this PC. Running `python main.py` without arguments still defaults to port 8000.
 
 ## Serial protocol
 

@@ -80,3 +80,23 @@ class BridgeTests(unittest.TestCase):
         self.bridge.handle(3, "UP")
         self.assertFalse(self.keyboard.mock_calls)
         self.assertEqual(len(self.bridge.events), 2)
+
+    def test_live_status_keeps_short_press_between_frames(self):
+        revision = self.bridge.status()["revision"]
+        self.assertIsNone(self.bridge.status(after=revision, timeout=0))
+        self.bridge.handle(2, "DOWN")
+        self.bridge.handle(2, "UP")
+        status = self.bridge.status(after=revision, timeout=0)
+        self.assertEqual(status["held"], [])
+        self.assertEqual([e["action"] for e in status["events"]], ["UP", "DOWN"])
+        self.assertGreater(status["revision"], revision)
+
+    def test_live_status_changes_on_disconnect_without_release(self):
+        self.bridge.handle(3, "DOWN")
+        revision = self.bridge.status()["revision"]
+        serial = MagicMock()
+        serial.readline.side_effect = OSError("Unplugged")
+        self.bridge.listen(serial)
+        status = self.bridge.status(after=revision, timeout=0)
+        self.assertEqual(status["held"], [])
+        self.assertEqual(status["error"], "Unplugged")
