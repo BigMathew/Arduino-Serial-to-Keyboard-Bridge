@@ -18,18 +18,19 @@ try:
 except ImportError:
     keyboard = None
 
-BUTTON_COUNT = 10
+SWITCH_COUNT = 13
+BUTTON_COUNT = 19
 DEFAULT_PROFILE_NAME = "Default"
 PROFILE_FILE = Path(__file__).with_name("profiles.json")
 
 BTN_PATTERN = re.compile(
-    r"^\s*BTN\s*:\s*(?P<button>10|[1-9])\s*:\s*(?P<action>DOWN|UP)\s*$",
+    r"^\s*BTN\s*:\s*(?P<button>1[0-9]|[1-9])\s*:\s*(?P<action>DOWN|UP|TAP)\s*$",
     re.IGNORECASE,
 )
 
 
 def default_button_map() -> dict[str, str]:
-    return {str(button): str(button) if button < 10 else "0" for button in range(1, BUTTON_COUNT + 1)}
+    return {str(button): str(button % 10) if button <= 10 else "" for button in range(1, BUTTON_COUNT + 1)}
 
 
 def default_profiles() -> dict[str, dict[str, dict[str, str]]]:
@@ -47,6 +48,8 @@ def parse_btn_message(line: str) -> tuple[int, str] | None:
 
     button = int(match.group("button"))
     action = match.group("action").upper()
+    if (action == "TAP") != (button > SWITCH_COUNT):
+        return None
     return button, action
 
 
@@ -215,7 +218,13 @@ class Bridge:
     def handle(self, button, action):
         with self.lock:
             key = self.state.get_active_button_map().get(str(button), "").strip()
-            if action == "DOWN":
+            if action == "TAP":
+                # A turn must never release a key held by a physical switch.
+                if key and key not in self.held.values():
+                    if keyboard is None:
+                        raise ValueError("Install keyboard to enable output.")
+                    keyboard.send(key)
+            elif action == "DOWN":
                 if button in self.held:
                     return
                 if key and key not in self.held.values():
@@ -389,6 +398,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
-
-
